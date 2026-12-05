@@ -1,0 +1,375 @@
+"use strict";
+
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
+const test = require("node:test");
+const { pathToFileURL } = require("node:url");
+
+const root = path.join(__dirname, "..");
+
+function read(rel) {
+  const full = path.join(root, rel);
+  assert.ok(fs.existsSync(full), "missing " + rel);
+  return fs.readFileSync(full, "utf8");
+}
+
+function links(html, from) {
+  const found = [];
+  for (const match of html.matchAll(/\b(?:href|src)="([^"]+)"/g)) {
+    const url = match[1];
+    const target = url.split("#", 1)[0].split("?", 1)[0];
+    if (!target || /^(?:mailto:|https?:|data:|\/\/)/.test(target)) continue;
+    const full = target.startsWith("/")
+      ? path.join(root, target.slice(1))
+      : path.resolve(path.dirname(from), target);
+    found.push({ url, full });
+  }
+  return found;
+}
+
+test("pages do not call Google Fonts", function () {
+  const files = [
+    "style.css",
+    "index.html",
+    "projects/index.html",
+    "games/index.html",
+    "games/core-pilot/index.html",
+    "games/shared/game.css",
+    "games/marble-maze/index.html",
+    "games/tilt-snake/index.html",
+    "games/stacker/index.html",
+    "games/trace/index.html",
+    "games/lean-simon/index.html",
+    "games/basket-catch/index.html",
+  ];
+  for (const file of files) {
+    const text = read(file);
+    assert.equal(text.includes("fonts.googleapis.com"), false, file);
+    assert.equal(text.includes("fonts.gstatic.com"), false, file);
+  }
+  for (const face of ["body-gothic-400.woff2", "body-gothic-700.woff2", "title-slab-400.woff2"]) {
+    assert.ok(fs.existsSync(path.join(root, "fonts", face)), face);
+  }
+  for (const gone of ["poppins-400.woff2", "poppins-600.woff2", "poppins-700.woff2", "OFL-poppins.txt"]) {
+    assert.equal(fs.existsSync(path.join(root, "fonts", gone)), false, gone);
+  }
+});
+
+test("cname and nojekyll stay in place", function () {
+  assert.equal(read("CNAME").trim(), "www.clickthisnick.com");
+  assert.ok(fs.existsSync(path.join(root, ".nojekyll")));
+  for (const gone of ["_config.yml", "Gemfile", "Gemfile.lock", "_layouts", "_includes", "_posts"]) {
+    assert.equal(fs.existsSync(path.join(root, gone)), false, gone);
+  }
+});
+
+test("pages keep their urls, names, and one stylesheet", function () {
+  const pages = {
+    "index.html": ["Home", "https://www.clickthisnick.com/", "I Know Software"],
+    "blog/index.html": ["Blog", "https://www.clickthisnick.com/blog/", "Happy Pi Day"],
+    "projects/index.html": ["Projects", "https://www.clickthisnick.com/projects/", "Real World Problems"],
+    "contact/index.html": ["Contact", "https://www.clickthisnick.com/contact/", "admin@clickthisnick.com"],
+    "recruiters/index.html": ["Recruiter", "https://www.clickthisnick.com/recruiters/", "recruiter-form"],
+    "hyREOVPtbabaoyLOQbqaserONMvsRMlt/index.html": ["Next Steps", "/resources/Nicholas.Smith.Resume.pdf", "calendly.com/clickthisnick"],
+    "2017/03/14/Pi-Day.html": ["Happy Pi Day", "https://www.clickthisnick.com/2017/03/14/Pi-Day.html", "Back To Blog"],
+    "404.html": ["Page not found", 'id="back-home" href="/"', "Page not found"],
+    "games/index.html": ["Games", 'href="/games/"', "Core Pilot"],
+  };
+  assert.equal(fs.existsSync(path.join(root, "foo.html")), false);
+  for (const [file, bits] of Object.entries(pages)) {
+    const html = read(file);
+    for (const bit of bits) assert.ok(html.includes(bit), file + " missing " + bit);
+    assert.equal(html.includes("/style.min.css"), false, file);
+    assert.equal(html.includes("/lib/css/bootswatch.css"), false, file);
+    assert.ok(html.includes('href="/style.css"'), file);
+  }
+  const home = read("index.html");
+  assert.ok(home.includes('id="nav-home" href="/" aria-current="page"'));
+  assert.ok(home.includes('href="/blog"'));
+  assert.ok(home.includes('href="/projects"'));
+  assert.ok(home.includes('href="/contact"'));
+  assert.ok(read("blog/index.html").includes("/2017/03/14/Pi-Day.html"));
+  assert.ok(read("2017/03/14/Pi-Day.html").includes('href="/blog"'));
+});
+
+test("project apps and local files resolve", function () {
+  const projects = read("projects/index.html");
+  assert.ok(projects.includes('href="/dynamic-release-checklist/"'));
+  assert.ok(projects.includes('href="/itinerary/">Itinerary</a>'));
+  assert.ok(projects.includes('href="/games/"'));
+  assert.equal(projects.includes("Intinerary"), false);
+  assert.equal(projects.match(/\/resources\/projects\//g).length, 6);
+  const htmlFiles = [
+    "index.html",
+    "blog/index.html",
+    "projects/index.html",
+    "contact/index.html",
+    "recruiters/index.html",
+    "hyREOVPtbabaoyLOQbqaserONMvsRMlt/index.html",
+    "2017/03/14/Pi-Day.html",
+    "404.html",
+    "games/index.html",
+    "games/core-pilot/index.html",
+    "games/marble-maze/index.html",
+    "games/tilt-snake/index.html",
+    "games/stacker/index.html",
+    "games/trace/index.html",
+    "games/lean-simon/index.html",
+    "games/basket-catch/index.html",
+  ];
+  const hostedApps = new Set(["/itinerary/", "/dynamic-release-checklist/"]);
+  for (const file of htmlFiles) {
+    const full = path.join(root, file);
+    for (const link of links(read(file), full)) {
+      if (hostedApps.has(link.url)) continue;
+      const index = path.join(link.full, "index.html");
+      assert.ok(
+        fs.existsSync(link.full) || fs.existsSync(index),
+        file + " -> " + link.url,
+      );
+    }
+  }
+});
+
+test("recruiter form still posts the known fields", function () {
+  const html = read("recruiters/index.html");
+  assert.ok(html.includes("formResponse"));
+  assert.ok(html.includes('name="emailAddress"'));
+  assert.ok(html.includes('name="entry.339553748"'));
+  assert.ok(html.includes("window.location.assign"));
+  assert.ok(html.includes("/hyREOVPtbabaoyLOQbqaserONMvsRMlt/"));
+  const feed = read("feed.xml");
+  assert.ok(feed.includes("https://www.clickthisnick.com/"));
+  assert.equal(feed.includes("https://clickthisnick.com/"), false);
+});
+
+test("core pilot stays a plank at games/core-pilot", function () {
+  assert.equal(fs.existsSync(path.join(root, "core-pilot.html")), false);
+
+  const index = read("games/index.html");
+  assert.ok(index.includes('href="/style.css"'));
+  assert.ok(index.includes("Exercise: plank"));
+  assert.ok(index.includes('data-best-prefix="games.core-pilot.best."'));
+  assert.ok(index.includes("localStorage"));
+
+  const game = read("games/core-pilot/index.html");
+  assert.equal(game.includes("Game Over"), false);
+  assert.ok(game.includes("Elapsed"));
+  assert.ok(read("games/shared/modes.js").includes("Remaining"));
+  assert.ok(read("games/shared/modes.js").includes("Elapsed"));
+  assert.ok(read("games/shared/modes.js").includes("▲"));
+  assert.ok(read("games/shared/modes.js").includes("▼"));
+  assert.ok(game.includes('from "/games/shared/tilt.js"'));
+  assert.ok(game.includes('from "/games/shared/modes.js"'));
+  assert.ok(game.includes('from "/games/shared/best.js"'));
+  assert.ok(game.includes('id="recenterBtn"'));
+  assert.ok(game.includes("tilt.recenter"));
+  for (const spec of game.matchAll(/from "(\/games\/shared\/[^"]+)"/g)) {
+    assert.ok(fs.existsSync(path.join(root, spec[1].slice(1))), spec[1]);
+  }
+  assert.ok(game.includes("orientationchange"));
+  assert.ok(game.includes("devicePixelRatio"));
+  assert.ok(game.includes('data-seconds="60"'));
+  assert.ok(game.includes('data-seconds="120"'));
+  assert.ok(game.includes('data-seconds="180"'));
+  assert.ok(game.includes('data-seconds="300"'));
+  const buttons = game.match(/<button\b[^>]*>/g) || [];
+  assert.ok(buttons.length >= 9);
+  for (const tag of buttons) assert.ok(tag.includes('type="button"'), tag);
+
+  function fnBody(source, name) {
+    const marker = "function " + name + "(";
+    const start = source.indexOf(marker);
+    assert.ok(start !== -1, marker);
+    const next = source.indexOf("\n  function ", start + marker.length);
+    return source.slice(start, next === -1 ? undefined : next);
+  }
+  const penalty = fnBody(game, "penalize");
+  assert.equal(penalty.includes("finishSession"), false);
+  assert.ok(penalty.includes("INVULN_S"));
+  assert.ok(penalty.includes("HIT_PENALTY"));
+  const resize = fnBody(game, "onResize");
+  assert.equal(resize.includes("score"), false);
+  assert.equal(resize.includes("elapsedMs"), false);
+});
+
+test("plank games share the shell", function () {
+  const games = [
+    ["marble-maze", "Marble Maze", "Tilt the ball through the maze"],
+    ["tilt-snake", "Tilt Snake", "Lean to turn the snake"],
+    ["stacker", "Stacker", "Overhang is trimmed"],
+    ["trace", "Trace", "Stay on the moving line"],
+    ["lean-simon", "Lean Simon", "Watch the leans"],
+    ["basket-catch", "Basket Catch", "Catch the amber fruit"],
+  ];
+  const index = read("games/index.html");
+  const shell = read("games/shared/shell.js");
+  assert.ok(shell.includes('from "./tilt.js"'));
+  assert.ok(shell.includes('from "./modes.js"'));
+  assert.ok(shell.includes('from "./best.js"'));
+  assert.ok(shell.includes('type="button"'));
+  assert.ok(shell.includes('data-seconds="60"'));
+  assert.ok(shell.includes('data-seconds="300"'));
+  assert.ok(shell.includes("Recenter"));
+  assert.ok(shell.includes("recordScore"));
+  assert.ok(shell.includes("clockParts"));
+  for (const [slug, name, blurb] of games) {
+    const file = "games/" + slug + "/index.html";
+    const html = read(file);
+    assert.ok(html.includes('from "/games/shared/shell.js"'), file);
+    assert.ok(html.includes('href="/games/shared/game.css"'), file);
+    assert.ok(html.includes('href="/games/' + slug + '/"'), file);
+    assert.ok(html.includes("<title>" + name), file);
+    assert.equal(html.includes("fonts.googleapis.com"), false, file);
+    assert.ok(index.includes('href="/games/' + slug + '/"'), slug);
+    assert.ok(index.includes('data-best-prefix="games.' + slug + '.best."'), slug);
+    assert.ok(index.includes(name), name);
+    assert.ok(html.includes(blurb), file + " blurb");
+  }
+});
+
+test("trace defaults to a slower path", function () {
+  const html = read("games/trace/index.html");
+  assert.ok(html.includes("games.trace.speed"));
+  assert.ok(html.includes("return \"slow\""));
+  assert.ok(html.includes("slow: { start: 0.4, cap: 0.62 }"));
+  assert.ok(html.includes("fast: { start: 0.68, cap: 0.85 }"));
+  assert.ok(html.includes("const OLD_X = 0.7"));
+  assert.ok(html.includes("const OLD_Y = 1.4"));
+  assert.ok(html.includes("bestExtra"));
+  assert.ok(html.includes('btn.type = "button"'));
+  assert.ok(read("games/shared/shell.js").includes("bestExtra"));
+  assert.ok(read("games/shared/best.js").includes("function bestKey(slug, mode, durationSeconds, extra)"));
+});
+
+test("marble mazes stay solvable", async function () {
+  const maze = await import(pathToFileURL(path.join(root, "games/shared/maze.js")).href);
+  const html = read("games/marble-maze/index.html");
+  assert.ok(html.includes('from "/games/shared/maze.js"'));
+  assert.ok(html.includes("BALL_RADIUS"));
+  assert.ok(maze.BALL_RADIUS > 0 && maze.BALL_RADIUS < 0.5);
+  for (let level = 0; level < 6; level++) {
+    for (let seed = 1; seed <= 24; seed++) {
+      const grid = maze.generateMaze(seed * 17 + level, level);
+      assert.ok(maze.pathIsPlayable(grid, maze.BALL_RADIUS), "level " + level + " seed " + seed);
+      const path = maze.solutionPath(grid);
+      const onPath = new Set(path.map(function (p) { return p[0] + "," + p[1]; }));
+      for (let r = 0; r < grid.length; r++) {
+        for (let c = 0; c < grid[r].length; c++) {
+          if (grid[r][c] === "h") assert.equal(onPath.has(c + "," + r), false, "hole on path");
+        }
+      }
+    }
+  }
+});
+
+test("shared tilt steers from the plank baseline", async function () {
+  const tiltMod = await import(pathToFileURL(path.join(root, "games/shared/tilt.js")).href);
+  const bestMod = await import(pathToFileURL(path.join(root, "games/shared/best.js")).href);
+  const modesMod = await import(pathToFileURL(path.join(root, "games/shared/modes.js")).href);
+
+  const flat = tiltMod.steer(tiltMod.mapToScreen(0, 0, 0), { x: 0, y: 0 }, tiltMod.DEFAULT_TILT);
+  assert.deepEqual(flat, { x: 0, y: 0 });
+  const oldPinned = Math.max(-1, Math.min(1, (0 - 40) / 35));
+  assert.equal(oldPinned, -1);
+  assert.notEqual(flat.y, oldPinned);
+
+  const lean = tiltMod.steer(tiltMod.mapToScreen(8, 8, 0), { x: 0, y: 0 }, tiltMod.DEFAULT_TILT);
+  assert.ok(lean.y > lean.x, JSON.stringify(lean));
+  assert.ok(lean.y > 0.5 && lean.y < 1, JSON.stringify(lean));
+  assert.ok(lean.x > 0 && lean.x < 0.4, JSON.stringify(lean));
+  assert.deepEqual(tiltMod.steer({ x: 1, y: 1 }, { x: 0, y: 0 }, tiltMod.DEFAULT_TILT), { x: 0, y: 0 });
+  assert.deepEqual(tiltMod.mapToScreen(0, 10, 90), { x: 0, y: -10 });
+  assert.deepEqual(tiltMod.mapToScreen(0, 10, 270), { x: 0, y: 10 });
+  assert.deepEqual(tiltMod.mapToScreen(4, 6, 180), { x: -6, y: -4 });
+  assert.equal(tiltMod.screenAngle({ screen: { orientation: { angle: 90 } } }), 90);
+  assert.equal(tiltMod.screenAngle({ orientation: 90, screen: {} }), 270);
+  const flipped = tiltMod.steer({ x: 0, y: 10 }, { x: 0, y: 0 }, Object.assign({}, tiltMod.DEFAULT_TILT, { invertY: true }));
+  assert.ok(flipped.y < 0);
+
+  const data = new Map();
+  const storage = {
+    getItem(key) { return data.has(key) ? data.get(key) : null; },
+    setItem(key, value) { data.set(key, String(value)); },
+  };
+  const listeners = {};
+  const screenListeners = {};
+  let angle = 0;
+  const clock = { t: 1000 };
+  const win = {
+    screen: {
+      orientation: {
+        get angle() { return angle; },
+        addEventListener(type, fn) { (screenListeners[type] = screenListeners[type] || []).push(fn); },
+      },
+    },
+    addEventListener(type, fn) { (listeners[type] = listeners[type] || []).push(fn); },
+    DeviceOrientationEvent: function DeviceOrientationEvent() {},
+  };
+  const tilt = tiltMod.createTilt({ storage, win, now: () => clock.t });
+  tilt.attachKeyboard();
+  tilt.start();
+  listeners.deviceorientation.forEach((fn) => fn({ beta: 2, gamma: 1 }));
+  tilt.recenter();
+  clock.t += 400;
+  const centered = tilt.read();
+  assert.ok(Math.abs(centered.x) < 0.05 && Math.abs(centered.y) < 0.05, JSON.stringify(centered));
+  listeners.deviceorientation.forEach((fn) => fn({ beta: 10, gamma: 1 }));
+  let moved = { x: 0, y: 0 };
+  for (let i = 0; i < 40; i++) {
+    clock.t += 40;
+    moved = tilt.read();
+  }
+  assert.ok(moved.y > 0.5, JSON.stringify(moved));
+  angle = 90;
+  screenListeners.change.forEach((fn) => fn());
+  clock.t += 40;
+  const turned = tilt.read();
+  assert.ok(Math.abs(turned.x) < 0.2 && Math.abs(turned.y) < 0.2, JSON.stringify(turned));
+  listeners.keydown.forEach((fn) => fn({ key: "ArrowLeft" }));
+  assert.equal(tilt.read().x, -1);
+  listeners.keyup.forEach((fn) => fn({ key: "ArrowLeft" }));
+
+  tilt.updateSettings({ sensitivityY: 2.6, invertY: true });
+  const again = tiltMod.createTilt({ storage, win: { addEventListener() {}, screen: { orientation: { angle: 0, addEventListener() {} } } } });
+  assert.equal(again.settings().sensitivityY, 2.6);
+  assert.equal(again.settings().invertY, true);
+  assert.equal(data.has("games.settings.tilt"), true);
+  assert.ok(fs.readFileSync(path.join(root, "games/shared/tilt.js"), "utf8").includes('btn.type = "button"'));
+
+  assert.equal(modesMod.clockParts("free", 192, 60).text, "Elapsed ▲ 03:12");
+  assert.equal(modesMod.clockParts("timed", 15, 60).text, "Remaining ▼ 00:45");
+  assert.equal(modesMod.clockParts("timed", 60, 60).done, true);
+  assert.equal(bestMod.bestKey("core-pilot", "free", 60), "games.core-pilot.best.free");
+  assert.equal(bestMod.bestKey("core-pilot", "timed", 60), "games.core-pilot.best.timed.60");
+  const firstZero = bestMod.recordScore("core-pilot", "free", 60, 0, storage);
+  assert.equal(firstZero.isNew, true);
+  assert.equal(firstZero.best, 0);
+  assert.equal(bestMod.readBest("games.core-pilot.best.free", storage), 0);
+  const saved = bestMod.recordScore("core-pilot", "free", 60, 20, storage);
+  assert.equal(saved.isNew, true);
+  assert.equal(bestMod.readBest("games.core-pilot.best.free", storage), 20);
+  const tied = bestMod.recordScore("core-pilot", "free", 60, 20, storage);
+  assert.equal(tied.isNew, false);
+  assert.equal(tied.best, 20);
+  const penalty = bestMod.recordScore("core-pilot", "timed", 120, -100, storage);
+  assert.equal(penalty.isNew, true);
+  assert.equal(penalty.key, "games.core-pilot.best.timed.120");
+  assert.equal(bestMod.readBest(penalty.key, storage), -100);
+  const worse = bestMod.recordScore("core-pilot", "timed", 120, -250, storage);
+  assert.equal(worse.isNew, false);
+  assert.equal(worse.best, -100);
+  const recovered = bestMod.recordScore("core-pilot", "timed", 120, -40, storage);
+  assert.equal(recovered.isNew, true);
+  assert.equal(bestMod.readBest(penalty.key, storage), -40);
+  const broken = {
+    getItem() { throw new Error("private"); },
+    setItem() { throw new Error("private"); },
+  };
+  const priv = bestMod.recordScore("core-pilot", "timed", 300, -30, broken);
+  assert.equal(priv.isNew, true);
+  assert.equal(priv.best, -30);
+  assert.equal(bestMod.readBest(priv.key, broken), -30);
+  assert.equal(bestMod.recordScore("core-pilot", "timed", 300, -90, broken).best, -30);
+});
