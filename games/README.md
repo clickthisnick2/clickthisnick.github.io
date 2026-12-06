@@ -1,0 +1,296 @@
+# Adding a game
+
+Exercise games live in this folder. GitHub Pages serves the files as they are. There is no build step. Follow this when you add a game.
+
+## Folder layout
+
+- One game, one folder: `games/<slug>/index.html`.
+- Markup, style, and the game rules go in that file. Import tilt, the clock, and best scores from `games/shared/`. Do not copy them.
+- Do not add a bundler, a second stylesheet, an image CDN, or a font request. `games/shared/package.json` only marks that folder as ES modules for the test runner.
+- The public URL is `/games/<slug>/`. Do not also publish the game as a root HTML file.
+- On a page the site links to, make the canonical tag root-relative (`href="/games/<slug>/"`). The link checker requests absolute `https://www.clickthisnick.com/...` URLs from the live site, and a new path 404s there until it is published. A root-relative canonical is checked against the local files instead. Do not put that absolute URL in `og:url` either.
+
+## Register the game
+
+Add one card to the list in `games/index.html`. The whole card is the link. Include:
+
+- the name
+- one sentence describing the game
+- the exercise it trains, for example `Exercise: plank`
+- the player's best score
+
+Give the card `data-best-prefix="games.<slug>.best."`. The script already on the index reads every `localStorage` key that starts with that prefix and shows the highest number. It shows `None yet` when nothing is stored. Do not add another script for a single game.
+
+`/games/` is already linked from the Projects page. Leave that link in place.
+
+## Shared modules
+
+Import these from the game page. Paths start with `/games/shared/` so they resolve on GitHub Pages.
+
+- `tilt.js` turns a flat phone into screen-relative steering. Control is the lean away from a baseline captured at Start (and again on Recenter, when the screen rotates, or when the rotation changes), not an absolute angle. It maps beta/gamma through `screen.orientation.angle`, applies a small dead zone, and keeps the gain from `tuning.js`. Right on the rotated screen stays right. There is no invert control. Games that slide or fly use `rampSpeed` with that same tuning: a power curve keeps small leans slow, speed builds while the lean is held, and release or reverse stops without passing the new target. Keyboard and touch override the sensor.
+- `tuning.js` holds `DEFAULT_TUNING`. Every game uses it. `OVERRIDES` is a small per-slug map for the few numbers that should differ. `sensitivity` is `1` and `sensitivityY` is `1.8`. The speed ramp lives there too: `power` 1.8, `dead` 0.06, `accel` 1.15, `brake` 5.5, `boost` 2.5, `cruise` 2.4.
+- `modes.js` builds the Free Play count-up and Timed count-down clock (`Elapsed ▲` / `Remaining ▼`).
+- `best.js` reads and writes `games.<slug>.best.free` and `games.<slug>.best.timed.<seconds>`. The first finished score is stored even when it is 0 or negative.
+- `menu.js` stores each game at `games.<slug>.settings`. A game with no record yet inherits `games.settings.mode`, `games.settings.duration`, and `games.settings.layout` (`left` is 90°, `right` is 270°). `settingsSummary` renders a line such as `Timed 60s · Rotated 90°`.
+- `shell.js` and `game.css` are the shared start screen, HUD, pause sheet, and summary. A new tilt game should call `mountGame`. The start screen has Play, a Rotate button that turns the stage 90° clockwise, and that game's one-tap options. The only in-round control is Pause. The pause sheet has Resume, Rotate, Recenter, Restart, and Back to games. Gameplay must not require a tap during the round.
+
+```javascript
+import { mountGame } from "/games/shared/shell.js";
+
+mountGame({
+  slug: "your-slug",
+  title: "Your Game",
+  blurb: "One sentence. Name the exercise.",
+  game: {
+    begin(view) {},
+    layout(view) {},
+    step(view) {
+      view.add(1);
+      view.ctx.fillText(view.stick.x, 16, view.safe);
+    }
+  }
+});
+```
+
+`view` has `w`, `h`, `safe`, `dt`, `stick` (`x` and `y` in -1..1), `score`, `add(n)`, and `set(n)`. Link `/games/shared/game.css`. Register the card on `games/index.html`.
+
+Current plank games: Core Pilot, Marble Maze, Tilt Snake, Stacker, Trace, Lean Simon, Basket Catch, Spirit Level, Sky Glide, Beat Lean, Lock-On, and Spotlight Hunt. Marble Maze builds each level with `generateMaze` in `games/shared/maze.js`. That is a perfect maze: one corridor from start to exit, wide enough for the ball, and holes only off that path.
+
+```javascript
+import { createTilt } from "/games/shared/tilt.js";
+import { tuningFor } from "/games/shared/tuning.js";
+import { clockParts } from "/games/shared/modes.js";
+import { recordScore } from "/games/shared/best.js";
+
+const tilt = createTilt({ tuning: tuningFor("your-slug") });
+tilt.attachKeyboard();
+tilt.attachPointer(document.querySelector("canvas"));
+
+document.getElementById("startBtn").addEventListener("click", () => {
+  tilt.requestPermission().then(() => {
+    tilt.start();
+    tilt.recenter();
+  });
+});
+document.getElementById("recenterBtn").addEventListener("click", () => tilt.recenter());
+
+function frame(mode, elapsed, duration) {
+  const stick = tilt.read(); // stick.x and stick.y are -1..1
+  const clock = clockParts(mode, elapsed, duration);
+  clock.text; // "Elapsed ▲ 03:12" or "Remaining ▼ 00:45"
+}
+```
+
+`createTilt()` also returns `calibrate` (same as `recenter`), `settings`, and `usingMotion`. Put a `type="button"` Recenter control in the pause sheet. Gain lives in `games/shared/tuning.js`.
+
+## Required behavior
+
+Portrait and landscape both have to work.
+
+- Listen for `resize`, `orientationchange`, and `screen.orientation` changes.
+- Resize the canvas to the viewport and scale the backing store with `devicePixelRatio`.
+- A resize must not reset the score, the clock, or the mode. Move existing objects into the new viewport.
+- Keep the HUD and the End button on screen in both orientations, including notches (`viewport-fit=cover` and `env(safe-area-inset-*)`).
+- Text that the player reads is at least 16px. Buttons are at least 44 by 44 pixels.
+- Every `<button>` has `type="button"`.
+
+Two modes, chosen on the start screen before play:
+
+- **Free Play** has no limit. The clock counts up from `00:00`. Label it like `Elapsed ▲ 03:12`. The player stops it with an End or Stop button.
+- **Timed** counts down from a duration the player picks (1, 2, 3, and 5 minutes is the set Core Pilot uses; default 1). Label it like `Remaining ▼ 00:45`. It ends at `00:00`.
+- The direction has to be obvious without reading carefully. Use the word (`Elapsed` or `Remaining`), the arrow (`▲` up, `▼` down), and a different color for each direction. Color alone is not enough.
+
+Best scores:
+
+- Store them in `localStorage`.
+- Free Play: `games.<slug>.best.free`
+- Timed: `games.<slug>.best.timed.<seconds>` so each duration has its own best. A 60 second game uses `games.<slug>.best.timed.60`.
+- Show the best for the selected mode on the start screen and in the HUD.
+- When the session ends, show the score, the time, and the best on the summary, and show that best on the start screen and the HUD. The first finished score is the best even when it is 0 or negative. A later score replaces it only when it is higher.
+
+Exercise games do not end when the player makes a mistake. A hit subtracts points, flashes or shakes the screen, and opens a short invulnerability window. Play continues. Ending the session is the End button, or the Timed clock reaching `00:00`.
+
+Do not request fonts from Google or any other CDN. `test/site.test.js` fails if a page contains `fonts.googleapis.com` or `fonts.gstatic.com`. Use a system font stack. The site faces (`Body Gothic`, `Title Slab`) are only available to pages that link `/style.css`. A self-contained game does not.
+
+No remote script, image, or stylesheet.
+
+## Checklist
+
+- [ ] `games/<slug>/index.html` calls `mountGame` from `/games/shared/shell.js`, or imports tilt, modes, and best itself.
+- [ ] The game is a card on `games/index.html` with name, description, exercise, and `data-best-prefix`.
+- [ ] Portrait and landscape both work, and a live resize does not wipe the session.
+- [ ] Free Play counts up (`Elapsed ▲`) and Timed counts down (`Remaining ▼`) in a different color.
+- [ ] Best scores use `games.<slug>.best.free` and `games.<slug>.best.timed.<seconds>`.
+- [ ] A mistake is a penalty, not a game over.
+- [ ] Every button has `type="button"`.
+- [ ] No Google Fonts, no CDN.
+- [ ] `npm ci` then `npm run check` passes.
+- [ ] `node script/size-budget.js` prints the served size. Set `size-budget.json` `maxBytes` to that number plus 1024. `games/README.md` counts toward the size. Do not raise the budget past that.
+- [ ] If `test/site.test.js` lists pages or URLs, add the new page.
+
+## Starter skeleton
+
+Replace `SLUG` and the copy, then fill in the playfield.
+
+```html
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Game name</title>
+<link rel="canonical" href="/games/SLUG/">
+<style>
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0;
+    height: 100%;
+    height: 100dvh;
+    overflow: hidden;
+    background: #0a0a1a;
+    color: #fff;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  }
+  canvas { display: block; width: 100%; height: 100%; }
+  #hud {
+    position: absolute;
+    top: 0; left: 0; right: 0;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    align-items: center;
+    padding: max(8px, env(safe-area-inset-top)) 10px 8px;
+    pointer-events: none;
+  }
+  .clock-up { color: #04241f; background: #7dffe8; }
+  .clock-down { color: #2a1600; background: #ffb020; }
+  .clock-up, .clock-down {
+    border-radius: 999px;
+    padding: 6px 12px;
+    font-size: 20px;
+    font-weight: 800;
+  }
+  button {
+    min-width: 44px;
+    min-height: 44px;
+    font-size: 18px;
+  }
+  #endBtn { pointer-events: auto; margin-left: auto; }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<canvas id="gameCanvas">Game name draws here.</canvas>
+<div id="hud">
+  <p>Score <span id="score">0</span></p>
+  <p>Best <span id="best">None yet</span></p>
+  <p id="clock" class="clock-up">Elapsed ▲ 00:00</p>
+  <button type="button" id="endBtn" hidden>End</button>
+</div>
+<div id="startScreen">
+  <h1>Game name</h1>
+  <p>One sentence. Name the exercise.</p>
+  <div role="group" aria-label="Mode">
+    <button type="button" id="modeFree" aria-pressed="true">Free Play</button>
+    <button type="button" id="modeTimed" aria-pressed="false">Timed</button>
+  </div>
+  <div id="durationRow" role="group" aria-label="Duration" hidden>
+    <button type="button" data-seconds="60" aria-pressed="true">1 min</button>
+    <button type="button" data-seconds="120">2 min</button>
+    <button type="button" data-seconds="180">3 min</button>
+    <button type="button" data-seconds="300">5 min</button>
+  </div>
+  <p id="clockPreview" class="clock-up">Elapsed ▲ 00:00</p>
+  <p>Best <span id="startBest">None yet</span></p>
+  <button type="button" id="startBtn">Start</button>
+  <a href="/games/">All games</a>
+</div>
+<div id="summaryScreen" hidden>
+  <h1 id="summaryTitle" tabindex="-1">Session complete</h1>
+  <p id="newBest" hidden>New best!</p>
+  <p>Score <span id="finalScore">0</span></p>
+  <p id="finalTime">Time 00:00</p>
+  <p>Best <span id="finalBest">None yet</span></p>
+  <button type="button" id="againBtn">Play again</button>
+</div>
+<script type="module">
+import { createTilt } from "/games/shared/tilt.js";
+import { tuningFor } from "/games/shared/tuning.js";
+import { clockParts } from "/games/shared/modes.js";
+import { recordScore } from "/games/shared/best.js";
+
+const SLUG = "SLUG";
+let mode = "free";
+let duration = 60;
+let running = false;
+let score = 0;
+let elapsedMs = 0;
+const canvas = document.getElementById("gameCanvas");
+const ctx = canvas.getContext("2d");
+const tilt = createTilt({ tuning: tuningFor(SLUG) });
+tilt.attachKeyboard();
+tilt.attachPointer(canvas);
+
+function onResize() {
+  const dpr = Math.min(window.devicePixelRatio || 1, 3);
+  const w = window.innerWidth;
+  const h = window.innerHeight;
+  canvas.width = Math.round(w * dpr);
+  canvas.height = Math.round(h * dpr);
+  canvas.style.width = w + "px";
+  canvas.style.height = h + "px";
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  /* Reposition the playfield. Do not reset score, elapsedMs, or mode. */
+}
+
+function penalize() {
+  score = Math.max(0, score - 100);
+  /* Flash or shake, then a short invulnerability window. Do not end the session. */
+}
+
+function finishSession() {
+  if (!running) return;
+  running = false;
+  recordScore(SLUG, mode, duration, score);
+  document.getElementById("summaryScreen").hidden = false;
+}
+
+document.getElementById("endBtn").addEventListener("click", finishSession);
+document.getElementById("recenterBtn").addEventListener("click", () => tilt.recenter());
+document.getElementById("startBtn").addEventListener("click", () => {
+  tilt.requestPermission().then(() => {
+    tilt.start();
+    tilt.recenter();
+    running = true;
+    elapsedMs = 0;
+    score = 0;
+    document.getElementById("endBtn").hidden = false;
+    document.getElementById("startScreen").hidden = true;
+  });
+});
+window.addEventListener("resize", onResize);
+window.addEventListener("orientationchange", onResize);
+if (screen.orientation) screen.orientation.addEventListener("change", onResize);
+onResize();
+
+let last = 0;
+function loop(now) {
+  const dt = Math.min(0.05, (now - last) / 1000);
+  last = now;
+  if (running && !document.hidden) {
+    const stick = tilt.read();
+    elapsedMs += dt * 1000;
+    const clock = clockParts(mode, elapsedMs / 1000, duration);
+    if (clock.done) finishSession();
+    const el = document.getElementById("clock");
+    el.className = clock.className;
+    el.textContent = clock.text;
+    /* Move the player with stick.x and stick.y. Both are -1..1. */
+  }
+  requestAnimationFrame(loop);
+}
+requestAnimationFrame(loop);
+</script>
+</body>
+</html>
+```
