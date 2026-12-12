@@ -1,0 +1,134 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Trace</title>
+<meta name="description" content="Follow a moving line by leaning. A plank game.">
+<link rel="canonical" href="/games/trace/">
+<link rel="stylesheet" href="/games/shared/game.css">
+</head>
+<body>
+<canvas id="gameCanvas">Trace draws the path and your cursor here.</canvas>
+<script type="module">
+import { mountGame } from "/games/shared/shell.js";
+import { PALETTE, halo, glow } from "/games/shared/theme.js";
+import { readGameSettings } from "/games/shared/menu.js";
+
+const SPEED_KEY = "games.trace.speed";
+const OLD_X = 0.7;
+const OLD_Y = 1.4;
+const SPEEDS = {
+  slow: { start: 0.4, cap: 0.62 },
+  medium: { start: 0.55, cap: 0.78 },
+  fast: { start: 0.68, cap: 0.85 }
+};
+
+function loadSpeed() {
+  const saved = readGameSettings("trace").speed;
+  if (SPEEDS[saved]) return saved;
+  try {
+    const older = localStorage.getItem(SPEED_KEY);
+    if (SPEEDS[older]) return older;
+  } catch (err) { /* private mode */ }
+  return "slow";
+}
+
+function multiplier(elapsed) {
+  const band = SPEEDS[loadSpeed()] || SPEEDS.slow;
+  const u = Math.min(1, elapsed / 120);
+  const eased = u * u * (3 - 2 * u);
+  return band.start + (band.cap - band.start) * eased;
+}
+
+const game = {
+  phase: 0,
+  elapsed: 0,
+  on: 0,
+  trail: [],
+  sx: 0,
+  sy: 0,
+  placed: false,
+  begin: function () {
+    this.phase = 0;
+    this.elapsed = 0;
+    this.on = 0;
+    this.trail = [];
+    this.placed = false;
+  },
+  point: function (view, time) {
+    const cx = view.w / 2;
+    const cy = (view.h + view.safe) / 2;
+    const rx = Math.min(view.w * 0.4, Math.max(40, view.w * 0.28));
+    const ry = Math.max(30, (view.h - view.safe) * 0.22);
+    return {
+      x: cx + Math.sin(time * OLD_X) * rx,
+      y: cy + Math.sin(time * OLD_Y) * ry,
+      cx: cx,
+      cy: cy,
+      rx: rx,
+      ry: ry
+    };
+  },
+  step: function (view) {
+    this.elapsed += view.dt;
+    this.phase += view.dt * multiplier(this.elapsed);
+    const raw = this.point(view, this.phase);
+    if (!this.placed) {
+      this.sx = raw.x;
+      this.sy = raw.y;
+      this.placed = true;
+    } else {
+      const follow = 1 - Math.exp(-view.dt / 0.28);
+      this.sx += (raw.x - this.sx) * follow;
+      this.sy += (raw.y - this.sy) * follow;
+    }
+    const target = { x: this.sx, y: this.sy, cx: raw.cx, cy: raw.cy, rx: raw.rx, ry: raw.ry };
+    const cursor = {
+      x: target.cx + view.stick.x * target.rx,
+      y: target.cy + view.stick.y * target.ry
+    };
+    const near = Math.hypot(cursor.x - target.x, cursor.y - target.y) < Math.max(28, view.w * 0.06);
+    if (near) this.on += view.dt;
+    view.set(Math.floor(this.on * 10));
+    this.trail.push({ x: target.x, y: target.y });
+    if (this.trail.length > 48) this.trail.shift();
+    const ctx = view.ctx;
+    ctx.strokeStyle = "#243044";
+    ctx.lineWidth = 10;
+    ctx.lineJoin = "round";
+    ctx.beginPath();
+    for (let i = 0; i < this.trail.length; i++) {
+      if (i === 0) ctx.moveTo(this.trail[i].x, this.trail[i].y);
+      else ctx.lineTo(this.trail[i].x, this.trail[i].y);
+    }
+    ctx.stroke();
+    halo(ctx, target.x, target.y, 46, PALETTE.amber, 0.55);
+    ctx.fillStyle = PALETTE.amber;
+    ctx.beginPath();
+    ctx.arc(target.x, target.y, 14, 0, Math.PI * 2);
+    ctx.fill();
+    glow(ctx, near ? PALETTE.mint : PALETTE.cyan, 14, function () {
+      ctx.strokeStyle = near ? PALETTE.mint : "#ffffff";
+      ctx.lineWidth = 4;
+      ctx.beginPath();
+      ctx.arc(cursor.x, cursor.y, 22, 0, Math.PI * 2);
+      ctx.stroke();
+    });
+    ctx.fillStyle = "#fff";
+    ctx.font = "700 20px sans-serif";
+    ctx.textAlign = "left";
+    ctx.fillText(near ? "On the line" : "Catch the line", 16, view.safe - 8);
+  }
+};
+
+mountGame({
+  slug: "trace",
+  title: "Trace",
+  blurb: "Lean to move the ring. Stay on the moving line. Score is how long you hold the path.",
+  bestExtra: function () { return loadSpeed(); },
+  game: game
+});
+</script>
+</body>
+</html>
