@@ -3368,4 +3368,48 @@ test("color runner and math gate runner use the shared highway", async function 
   assert.ok(index.includes("/games/shots/math-gate-land.webp"));
 });
 
+test("html pages send a compatible content security policy", function () {
+  const htmlFiles = [];
+  function walk(dir) {
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      if (entry.name === "node_modules" || entry.name === ".git") continue;
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) walk(full);
+      else if (entry.name.endsWith(".html")) htmlFiles.push(path.relative(root, full));
+    }
+  }
+  walk(root);
+  assert.ok(htmlFiles.length >= 24);
+  for (const file of htmlFiles) {
+    const html = read(file);
+    assert.ok(html.includes('http-equiv="Content-Security-Policy"'), file);
+    assert.ok(html.includes("default-src 'self'"), file);
+    assert.ok(html.includes("object-src 'none'"), file);
+    assert.ok(html.includes("img-src 'self' data:"), file);
+  }
+  const recruiter = read("recruiters/index.html");
+  assert.ok(recruiter.includes("https://docs.google.com"));
+  assert.ok(recruiter.includes("script-src 'self' 'unsafe-inline'"));
+  const calendly = read("hyREOVPtbabaoyLOQbqaserONMvsRMlt/index.html");
+  assert.ok(calendly.includes("https://assets.calendly.com"));
+  assert.ok(calendly.includes("frame-src https://calendly.com"));
+  assert.ok(read("games/core-pilot/index.html").includes("script-src 'self' 'unsafe-inline'"));
+  assert.ok(read("workouts/index.html").includes("script-src 'self'"));
+  assert.ok(fs.existsSync(path.join(root, "resources/Nicholas.Smith.Resume.pdf")));
+  assert.ok(fs.existsSync(path.join(root, "resources/Nicholas.Smith.Resume.2017.pdf")));
+  assert.ok(fs.existsSync(path.join(root, "resources/Nicholas.Smith.Resume - Open Office Editable.odt")));
+});
+
+test("ci pins actions and uses node 26", function () {
+  const workflow = read(".github/workflows/ci.yml");
+  assert.equal(read(".node-version").trim(), "26");
+  assert.ok(workflow.includes("actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1"));
+  assert.ok(workflow.includes("actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0"));
+  assert.ok(workflow.includes("persist-credentials: false"));
+  assert.ok(workflow.includes("cancel-in-progress: true"));
+  assert.ok(workflow.includes("timeout-minutes: 15"));
+  assert.equal(workflow.includes("actions/checkout@v"), false);
+  assert.equal(workflow.includes("actions/setup-node@v"), false);
+});
+
 
