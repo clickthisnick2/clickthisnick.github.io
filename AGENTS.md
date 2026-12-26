@@ -27,4 +27,4 @@ npm run check
 
 ## CI
 
-`.github/workflows/ci.yml` runs on push and pull_request with `contents: read`. It installs Node 22, runs `npm ci`, then `npm run check`. It does not deploy. GitHub Pages publishes the files on `master`.
+`.github/workflows/ci.yml` runs on push and pull_request with `contents: read`. It installs Node 26, runs `npm ci`, then `npm run check`. It does not deploy. GitHub Pages publishes the files on `master`.
