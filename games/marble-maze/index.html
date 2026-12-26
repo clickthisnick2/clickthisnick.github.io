@@ -1,0 +1,1028 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; base-uri 'self'; object-src 'none'; form-action 'self'; frame-src 'none'; img-src 'self' data:; font-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'">
+<title>Marble Maze</title>
+<meta name="description" content="Tilt a ball through a maze. A plank game.">
+<link rel="canonical" href="/games/marble-maze/">
+<meta name="theme-color" content="#070712">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<link rel="manifest" href="/games/manifest.webmanifest">
+<link rel="apple-touch-icon" href="/games/apple-touch-icon.png" sizes="180x180">
+<link rel="stylesheet" href="/games/shared/game.css">
+</head>
+<body>
+<canvas id="gameCanvas">Marble Maze draws the ball and the maze here.</canvas>
+<script type="module">
+import { mountGame } from "/games/shared/shell.js";
+import { BALL_RADIUS, mazeSeed, placeCollectibles, exitUnlocked, arriveAtExit, collectGems, holeFall, rewardCallouts, rewardLayout, boardTheme, BEAM_SECONDS, beamDraw, notePersonalBest, takePersonalBest, stepMarble, applyLockedExitBounce, buildMaze, featureCells, floorUnder, floorTune, applyFloor, gateState, gateAperture, gateSpace, blinkHazard, switchTouched, tryPortal, RISK_SCORE, localDateKey, dailySeed, readDailyBest, recordDailyBest } from "/games/shared/maze.js";
+import { PALETTE, rgba, halo } from "/games/shared/theme.js";
+import { rampSpeed } from "/games/shared/tilt.js";
+import { tuningFor } from "/games/shared/tuning.js";
+import { prefersReducedMotion } from "/games/shared/fx.js";
+import { bestKey, readBest } from "/games/shared/best.js";
+import { readGameSettings } from "/games/shared/menu.js";
+
+const tune = tuningFor("marble-maze");
+
+function parFor(level) {
+  return 14 + level * 2;
+}
+
+function mixWall(a, b, t) {
+  const n = parseInt(a.slice(1), 16);
+  const m = parseInt(b.slice(1), 16);
+  let out = "#";
+  for (let s = 16; s >= 0; s -= 8) {
+    const v = Math.round(((n >> s) & 255) + ((((m >> s) & 255) - ((n >> s) & 255)) * t));
+    out += (v < 16 ? "0" : "") + v.toString(16);
+  }
+  return out;
+}
+
+function clockShort(seconds) {
+  const s = Math.max(0, Math.floor(seconds));
+  const m = Math.floor(s / 60);
+  const r = s % 60;
+  return m + ":" + (r < 10 ? "0" : "") + r;
+}
+
+function speedBonus(levelTime, par) {
+  return Math.max(15, Math.round(24 + (par - levelTime) * 2.2));
+}
+
+const game = {
+  grid: [],
+  ball: { x: 1.5, y: 1.5, vx: 0, vy: 0 },
+  level: 0,
+  gemsGot: 0,
+  holes: 0,
+  levelFalls: 0,
+  levelTime: 0,
+  mute: 0,
+  gridId: 0,
+  cache: null,
+  gems: [],
+  goal: null,
+  seed: 0,
+  fixedSeed: null,
+  roll: [],
+  rings: [],
+  fall: null,
+  thud: 0,
+  lockT: 0,
+  unlockT: 0,
+  hint: "",
+  beam: null,
+  theme: null,
+  pbTarget: null,
+  pbBeaten: false,
+  bestCallout: 0,
+  reduced: false,
+  live: null,
+  features: null,
+  boardMode: "random",
+  dailyKey: "",
+  dailyBest: null,
+  openGates: {},
+  portalCd: 0,
+  bumpT: 0,
+  warned: {},
+  risk: null,
+  load: function (n, seed) {
+    const settings = readGameSettings("marble-maze");
+    this.boardMode = settings.board === "daily" ? "daily" : "random";
+    if (this.boardMode === "daily") {
+      this.dailyKey = localDateKey(new Date());
+      this.seed = seed == null || seed === "" ? dailySeed(this.dailyKey) : (Number(seed) >>> 0);
+      this.dailyBest = readDailyBest(this.dailyKey);
+    } else {
+      const explicit = seed == null ? this.fixedSeed : seed;
+      this.seed = mazeSeed(explicit);
+    }
+    const built = buildMaze(this.seed, this.boardMode === "daily" ? 0 : n, this.boardMode);
+    this.grid = built.grid;
+    this.features = built.features;
+    this.gemSpots = built.gems;
+    this.gridId += 1;
+    this.goal = null;
+    for (let y = 0; y < this.grid.length; y++) {
+      for (let x = 0; x < this.grid[y].length; x++) {
+        if (this.grid[y][x] === "S") this.ball = { x: x + 0.5, y: y + 0.5, vx: 0, vy: 0 };
+        else if (this.grid[y][x] === "G") this.goal = [x + 0.5, y + 0.5];
+      }
+    }
+    this.levelTime = 0;
+    this.mute = 0.4;
+    this.fall = null;
+    this.roll = [];
+    this.rings = [];
+    this.thud = 0;
+    this.levelFalls = 0;
+    this.lockT = 0;
+    this.unlockT = 0;
+    this.hint = "";
+    this.beam = null;
+    this.theme = boardTheme(this.boardMode === "daily" ? 0 : n);
+    this.reduced = prefersReducedMotion();
+    this.openGates = {};
+    this.portalCd = 0;
+    this.bumpT = 0;
+    this.warned = {};
+    this.placeGems();
+  },
+  respawn: function (view) {
+    const fell = holeFall(this.levelFalls, this.gems.length);
+    const at = this.cellAt(view, this.ball.x, this.ball.y);
+    view.add(fell.penalty, at.x, at.y);
+    this.levelFalls = fell.falls;
+    for (let y = 0; y < this.grid.length; y++) {
+      for (let x = 0; x < this.grid[y].length; x++) {
+        if (this.grid[y][x] === "S") this.ball = { x: x + 0.5, y: y + 0.5, vx: 0, vy: 0 };
+      }
+    }
+    this.mute = 0.4;
+    this.fall = null;
+    this.roll = [];
+    this.rings = [];
+    this.thud = 0;
+  },
+  placeGems: function () {
+    const spots = this.gemSpots || placeCollectibles(this.grid, 3, featureCells(this.features));
+    this.gems = [];
+    for (let i = 0; i < spots.length; i++) this.gems.push({ x: spots[i][0] + 0.5, y: spots[i][1] + 0.5 });
+    const risk = this.features && this.features.risk;
+    this.risk = risk ? { x: risk.c + 0.5, y: risk.r + 0.5 } : null;
+  },
+  begin: function () {
+    this.level = 0;
+    this.gemsGot = 0;
+    this.holes = 0;
+    const settings = readGameSettings("marble-maze");
+    const snap = takePersonalBest(readBest(bestKey("marble-maze", settings.mode, settings.duration)));
+    this.pbTarget = snap.target;
+    this.pbBeaten = snap.beaten;
+    this.bestCallout = 0;
+    this.load(0);
+  },
+  step: function (view) {
+    const b = this.ball;
+    const dt = view.dt;
+    this.live = view;
+    this.levelTime += dt;
+    this.mute = Math.max(0, this.mute - dt);
+    this.thud = Math.max(0, this.thud - dt);
+    this.bumpT = Math.max(0, this.bumpT - dt);
+    this.portalCd = Math.max(0, this.portalCd - dt);
+    this.lockT = Math.max(0, this.lockT - dt);
+    this.unlockT = Math.max(0, this.unlockT - dt);
+    this.bestCallout = Math.max(0, this.bestCallout - dt);
+    if (this.beam) {
+      this.beam.life -= dt;
+      if (this.beam.life <= 0) this.beam = null;
+    }
+    if (this.fall) {
+      this.fall.t += dt;
+      const k = 1 - Math.exp(-dt / 0.05);
+      b.x += (this.fall.x - b.x) * k;
+      b.y += (this.fall.y - b.y) * k;
+      b.vx = 0;
+      b.vy = 0;
+      if (this.fall.t >= 0.38) {
+        this.respawn(view);
+      }
+      this.noteBest(view);
+      this.draw(view);
+      return;
+    }
+    const cap = 5 * tune.boost;
+    const tile = floorUnder(this.features, b.x, b.y);
+    const tuned = floorTune(tune, tile.kind);
+    b.vx = rampSpeed(b.vx, view.stick.x, dt, cap, tuned);
+    b.vy = rampSpeed(b.vy, view.stick.y, dt, cap, tuned);
+    const dragged = applyFloor(b.vx, b.vy, tile.kind, tile.dir, dt);
+    b.vx = dragged.vx;
+    b.vy = dragged.vy;
+    this.move(dt);
+    this.noteGates(view);
+    if (this.mute === 0) {
+      const hop = tryPortal(this.grid, this.features && this.features.portals, b.x, b.y, this.portalCd);
+      if (hop) {
+        b.x = hop.x;
+        b.y = hop.y;
+        b.vx = hop.vx;
+        b.vy = hop.vy;
+        this.portalCd = hop.cooldown;
+        if (view.play) view.play("whoosh");
+      }
+      const plate = switchTouched(this.features && this.features.switches, b.x, b.y);
+      if (plate && !this.openGates[plate.id]) {
+        this.openGates[plate.id] = true;
+        if (view.play) view.play("catch");
+        const at = this.cellAt(view, plate.x, plate.y);
+        this.rings.push({ x: at.x, y: at.y, life: 0.38, max: 0.38, color: PALETTE.violet });
+        if (view.fx && view.fx.burst && !this.reduced) view.fx.burst(at.x, at.y, PALETTE.violet, 16);
+      }
+    }
+    this.roll.push({ x: b.x, y: b.y, life: 0.38 });
+    if (this.roll.length > 14) this.roll.shift();
+    for (let t = this.roll.length - 1; t >= 0; t--) {
+      this.roll[t].life -= dt;
+      if (this.roll[t].life <= 0) this.roll.splice(t, 1);
+    }
+    for (let r = this.rings.length - 1; r >= 0; r--) {
+      this.rings[r].life -= dt;
+      if (this.rings[r].life <= 0) this.rings.splice(r, 1);
+    }
+    if (this.mute === 0 && this.risk && Math.hypot(b.x - this.risk.x, b.y - this.risk.y) < 0.42) {
+      const at = this.cellAt(view, this.risk.x, this.risk.y);
+      view.add(RISK_SCORE, at.x, at.y, PALETTE.amber);
+      this.gemsGot += 1;
+      this.risk = null;
+    }
+    if (this.mute === 0 && this.gems.length) {
+      const left = [];
+      let last = null;
+      for (let g = 0; g < this.gems.length; g++) {
+        const gem = this.gems[g];
+        if (Math.hypot(b.x - gem.x, b.y - gem.y) < 0.42) {
+          last = gem;
+          const at = this.cellAt(view, gem.x, gem.y);
+          view.add(8, at.x, at.y, PALETTE.violet);
+          this.rings.push({ x: at.x, y: at.y, life: 0.4, max: 0.4, color: PALETTE.violet });
+          this.gemsGot += 1;
+        } else left.push(gem);
+      }
+      if (left.length !== this.gems.length) {
+        const got = collectGems(this.gems.length, this.gems.length - left.length);
+        this.gems = left;
+        if (got.unlocked) this.celebrate(view, last);
+      }
+    }
+    const c = Math.floor(b.x);
+    const r = Math.floor(b.y);
+    const cell = this.grid[r] && this.grid[r][c];
+    if (this.mute === 0 && (cell === "h" || blinkHazard(this.features, this.levelTime, c, r))) {
+      this.holes += 1;
+      this.fall = { t: 0, x: c + 0.5, y: r + 0.5 };
+    } else if (this.mute === 0 && cell === "G") {
+      const gate = arriveAtExit(this.gems.length);
+      if (!gate.win) this.nudgeLocked(view);
+      else {
+        const at = this.cellAt(view, b.x, b.y);
+        const par = parFor(this.level);
+        const rewards = rewardCallouts(this.levelFalls, this.levelTime, par);
+        const spots = rewardLayout(at.x, at.y, rewards);
+        view.add(speedBonus(this.levelTime, par), spots[0].cx, spots[0].cy, PALETTE.mint);
+        for (let i = 1; i < spots.length; i++) {
+          const spot = spots[i];
+          if (spot.id === "cleanScore") view.add(rewards.bonus, spot.cx, spot.cy, PALETTE.mint);
+          else if (spot.text && view.fx && view.fx.pop) view.fx.pop(spot.cx, spot.cy, spot.text, spot.id === "under" ? PALETTE.amber : PALETTE.mint);
+        }
+        view.play("level");
+        if (this.boardMode === "daily") {
+          const saved = recordDailyBest(this.dailyKey, this.levelTime, view.score);
+          this.dailyBest = { time: saved.time, score: saved.score };
+          if (saved.improvedTime && view.fx && view.fx.pop) view.fx.pop(at.x, at.y - 64, "DAILY BEST", PALETTE.amber);
+        }
+        this.level += 1;
+        this.load(this.level);
+      }
+    }
+    this.noteBest(view);
+    this.draw(view);
+  },
+  /** Sub-stepped circle-vs-tile move. A hard hit still plays one throttled thud. */
+  move: function (dt) {
+    const b = this.ball;
+    const space = gateSpace(this.features, this.levelTime, this.openGates);
+    const moved = stepMarble(this.grid, b.x, b.y, b.vx, b.vy, dt, BALL_RADIUS, space);
+    b.x = moved.x;
+    b.y = moved.y;
+    b.vx = moved.vx;
+    b.vy = moved.vy;
+    if (moved.bumped && this.bumpT <= 0 && this.live) {
+      this.bumpT = 0.16;
+      this.live.audio.tick(240);
+    } else if (moved.impact > 0.9 && this.thud <= 0 && this.live) {
+      this.thud = 0.09;
+      this.live.audio.tick(70 + Math.min(24, moved.impact) * 18);
+    }
+  },
+  /** Where the maze sits on screen. The walls stand a little proud, so the top edge keeps room for that. */
+  metrics: function (view) {
+    const g = this.grid;
+    const cols = g[0].length;
+    const rows = g.length;
+    const size = Math.min((view.w - 16) / cols, (view.h - view.safe - 16) / rows);
+    const ox = (view.w - cols * size) / 2;
+    const oy = view.safe + (view.h - view.safe - rows * size) / 2;
+    return { cols: cols, rows: rows, size: size, ox: ox, oy: oy, lift: size * 0.14 };
+  },
+  /** The last gem opens the door: a chime, and a burst unless motion is reduced. */
+  celebrate: function (view, gem) {
+    this.unlockT = 0.9;
+    this.lockT = 0;
+    this.hint = "";
+    this.reduced = prefersReducedMotion();
+    if (gem && this.goal) this.beam = { x: gem.x, y: gem.y, life: BEAM_SECONDS };
+    if (!prefersReducedMotion() && this.goal && view.fx && view.fx.burst) {
+      const at = this.cellAt(view, this.goal[0], this.goal[1]);
+      view.fx.burst(at.x, at.y, PALETTE.mint, 22);
+    }
+    if (view.play) view.play("level");
+  },
+  /** A locked door bumps the ball and shows the remaining count. Sound is throttled. */
+  nudgeLocked: function (view) {
+    if (this.lockT > 0) return;
+    const gate = arriveAtExit(this.gems.length);
+    this.lockT = 1.15;
+    this.hint = gate.hint;
+    const b = this.ball;
+    const bumped = applyLockedExitBounce(this.grid, b.x, b.y, b.vx, b.vy, BALL_RADIUS);
+    b.x = bumped.x;
+    b.y = bumped.y;
+    b.vx = bumped.vx;
+    b.vy = bumped.vy;
+    if (view.play) view.play("miss");
+  },
+  noteBest: function (view) {
+    const next = notePersonalBest(view.score, this.pbTarget, this.pbBeaten);
+    if (!next.fresh) return;
+    this.celebrateBest(view);
+  },
+  celebrateBest: function (view) {
+    this.pbBeaten = true;
+    this.bestCallout = 1.3;
+    if (!prefersReducedMotion() && view.fx && view.fx.burst) {
+      view.fx.burst(this.ball.x, this.ball.y, PALETTE.amber, 18);
+    }
+    if (view.play) view.play("level", 1.15);
+  },
+  /** Screen position of the center of a cell. */
+  cellAt: function (view, cx, cy) {
+    const m = this.metrics(view);
+    return { x: m.ox + cx * m.size, y: m.oy + cy * m.size };
+  },
+  /** The floor, shadows, walls, and holes never move, so they are painted once per level and size. */
+  board: function (view, m) {
+    const dpr = view.ctx.getTransform().a || 1;
+    const theme = this.theme || boardTheme(this.level);
+    const key = [this.gridId, theme.name, Math.round(view.w), Math.round(view.h), Math.round(view.safe), dpr].join("|");
+    if (this.cache && this.cache.key === key) return this.cache.canvas;
+    const canvas = document.createElement("canvas");
+    canvas.width = Math.round(view.w * dpr);
+    canvas.height = Math.round(view.h * dpr);
+    const c = canvas.getContext("2d");
+    c.setTransform(dpr, 0, 0, dpr, 0, 0);
+    const g = this.grid;
+    const size = m.size;
+    const wall = function (r, col) { return r < 0 || col < 0 || r >= g.length || col >= g[0].length || g[r][col] === "#"; };
+    c.save();
+    c.shadowColor = "rgba(0, 0, 0, 0.72)";
+    c.shadowBlur = size * 1.15;
+    c.shadowOffsetY = size * 0.42;
+    c.fillStyle = theme.floor;
+    c.fillRect(m.ox, m.oy, m.cols * size, m.rows * size);
+    c.restore();
+    for (let y = 0; y < m.rows; y++) {
+      for (let x = 0; x < m.cols; x++) {
+        if (g[y][x] === "#") continue;
+        const px = m.ox + x * size;
+        const py = m.oy + y * size;
+        c.fillStyle = (x + y) % 2 ? theme.floor : theme.floorAlt;
+        c.fillRect(px, py, size, size);
+        const recess = c.createLinearGradient(px, py, px + size, py + size);
+        recess.addColorStop(0, "rgba(255, 236, 210, 0.05)");
+        recess.addColorStop(0.55, "rgba(0, 0, 0, 0)");
+        recess.addColorStop(1, "rgba(0, 0, 0, 0.18)");
+        c.fillStyle = recess;
+        c.fillRect(px + 1, py + 1, size - 2, size - 2);
+        c.strokeStyle = "rgba(0, 0, 0, 0.22)";
+        c.lineWidth = 1;
+        c.strokeRect(px + 0.5, py + 0.5, size - 1, size - 1);
+        if (wall(y - 1, x)) {
+          const sh = c.createLinearGradient(0, py, 0, py + size * 0.55);
+          sh.addColorStop(0, "rgba(0, 0, 0, 0.55)");
+          sh.addColorStop(1, "rgba(0, 0, 0, 0)");
+          c.fillStyle = sh;
+          c.fillRect(px, py, size, size * 0.55);
+        }
+        if (wall(y, x - 1)) {
+          const sh2 = c.createLinearGradient(px, 0, px + size * 0.35, 0);
+          sh2.addColorStop(0, "rgba(0, 0, 0, 0.35)");
+          sh2.addColorStop(1, "rgba(0, 0, 0, 0)");
+          c.fillStyle = sh2;
+          c.fillRect(px, py, size * 0.35, size);
+        }
+        const floor = this.floorKind(x, y);
+        if (floor === "ice") {
+          c.fillStyle = rgba(PALETTE.cyan, 0.38);
+          c.fillRect(px + 2, py + 2, size - 4, size - 4);
+          c.strokeStyle = PALETTE.cyan;
+          c.lineWidth = Math.max(2, size * 0.07);
+          c.strokeRect(px + 3, py + 3, size - 6, size - 6);
+          c.strokeStyle = "rgba(255,255,255,0.9)";
+          c.beginPath();
+          c.moveTo(px + size * 0.24, py + size * 0.7);
+          c.lineTo(px + size * 0.76, py + size * 0.3);
+          c.stroke();
+        } else if (floor === "sand") {
+          c.fillStyle = rgba(PALETTE.amber, 0.55);
+          c.fillRect(px + 2, py + 2, size - 4, size - 4);
+          c.fillStyle = rgba(PALETTE.bg0, 0.55);
+          for (let s = 0; s < 4; s++) {
+            c.fillRect(px + size * (0.22 + (s % 2) * 0.38), py + size * (0.28 + Math.floor(s / 2) * 0.34), Math.max(2, size * 0.08), Math.max(2, size * 0.08));
+          }
+        } else if (floor === "conveyor") {
+          c.fillStyle = rgba(PALETTE.mint, 0.3);
+          c.fillRect(px + 2, py + 2, size - 4, size - 4);
+          c.strokeStyle = PALETTE.mint;
+          c.lineWidth = Math.max(2, size * 0.06);
+          c.strokeRect(px + 3, py + 3, size - 6, size - 6);
+        }
+        if (g[y][x] === "h") {
+          const cx = px + size / 2;
+          const cy = py + size / 2;
+          const rad = size * 0.3;
+          const pit = c.createRadialGradient(cx - rad * 0.3, cy - rad * 0.35, rad * 0.1, cx, cy, rad);
+          pit.addColorStop(0, "#000000");
+          pit.addColorStop(0.7, "#06030a");
+          pit.addColorStop(1, "#2a1020");
+          c.fillStyle = pit;
+          c.beginPath();
+          c.arc(cx, cy, rad, 0, Math.PI * 2);
+          c.fill();
+          c.strokeStyle = rgba(PALETTE.red, 0.55);
+          c.lineWidth = Math.max(1.5, size * 0.05);
+          c.beginPath();
+          c.arc(cx, cy, rad, 0, Math.PI * 2);
+          c.stroke();
+        }
+      }
+    }
+    for (let y2 = 0; y2 < m.rows; y2++) {
+      for (let x2 = 0; x2 < m.cols; x2++) this.wallBlock(c, m, y2, x2);
+    }
+    this.cache = { key: key, canvas: canvas };
+    return canvas;
+  },
+  /** One wall: a lit top face lifted above the floor, and a darker front face where the floor shows below it. */
+  wallBlock: function (c, m, y, x) {
+    const g = this.grid;
+    if (g[y][x] !== "#") return;
+    const size = m.size;
+    const lift = m.lift;
+    const px = m.ox + x * size;
+    const py = m.oy + y * size;
+    const open = y + 1 < g.length && g[y + 1][x] !== "#";
+    const theme = this.theme || boardTheme(this.level);
+    if (open) {
+      c.fillStyle = "rgba(0, 0, 0, 0.38)";
+      c.fillRect(px + 1, py + size, size - 1, Math.max(3, lift * 0.55));
+      const front = c.createLinearGradient(0, py + size - lift, 0, py + size);
+      front.addColorStop(0, theme.wallFront);
+      front.addColorStop(1, theme.wallDeep);
+      c.fillStyle = front;
+      c.fillRect(px, py + size - lift, size, lift);
+    }
+    const top = c.createLinearGradient(px, py - lift, px + size, py + size - lift);
+    top.addColorStop(0, theme.wallLit);
+    top.addColorStop(0.42, mixWall(theme.wallLit, theme.wall, 0.45));
+    top.addColorStop(1, theme.wall);
+    c.fillStyle = top;
+    // The raised top used to paint into the open cell above and cover half the marble.
+    const aboveOpen = y > 0 && g[y - 1][x] !== "#";
+    let topY = py - lift;
+    let topH = open ? size - lift : size;
+    if (aboveOpen) {
+      const cut = Math.min(topH, py - topY);
+      topY = py;
+      topH -= cut;
+    }
+    if (topH > 0) {
+      c.fillRect(px, topY, size, topH);
+      c.fillStyle = rgba(theme.edge, 0.92);
+      c.fillRect(px, topY, size, Math.min(topH, Math.max(2, size * 0.08)));
+      c.fillStyle = "rgba(255, 255, 255, 0.18)";
+      c.fillRect(px, topY, Math.max(2, size * 0.08), topH);
+      c.fillStyle = "rgba(0, 0, 0, 0.28)";
+      c.fillRect(px + size - Math.max(2, size * 0.07), topY, Math.max(2, size * 0.07), topH);
+      c.strokeStyle = rgba(theme.edge, 0.35);
+      c.lineWidth = 1;
+      c.strokeRect(px + 0.5, topY + 0.5, size - 1, Math.max(0, topH - 1));
+    }
+  },
+  /** Amber barred ring and the gems still left. The open door is a bright mint portal. */
+  drawExit: function (ctx, view, m) {
+    if (!this.goal) return;
+    const size = m.size;
+    const at = this.cellAt(view, this.goal[0], this.goal[1]);
+    const locked = !exitUnlocked(this.gems.length);
+    const bump = !this.reduced && this.lockT > 0 ? this.lockT : 0;
+    if (locked) this.drawLocked(ctx, at.x, at.y, size, bump);
+    else this.drawOpen(ctx, at.x, at.y, size);
+    if (locked && this.lockT > 0 && this.hint) {
+      ctx.save();
+      ctx.font = "800 " + Math.round(Math.max(16, size * 0.38)) + "px sans-serif";
+      ctx.textAlign = "center";
+      ctx.textBaseline = "bottom";
+      ctx.lineWidth = 4;
+      ctx.strokeStyle = "#140c04";
+      ctx.fillStyle = PALETTE.amber;
+      const tx = Math.max(86, Math.min(view.w - 86, at.x));
+      const ty = Math.max(view.safe + 22, at.y - size * 0.7);
+      ctx.strokeText(this.hint, tx, ty);
+      ctx.fillText(this.hint, tx, ty);
+      ctx.restore();
+    }
+  },
+  drawLocked: function (ctx, gx, gy, size, bump) {
+    const ring = size * 0.36 + bump * size * 0.12;
+    halo(ctx, gx, gy, ring * 2.5, PALETTE.amber, 0.48 + bump * 0.3);
+    if (!this.reduced) halo(ctx, gx, gy, ring * (1.6 + 0.25 * Math.sin(this.levelTime * 3.2)), PALETTE.amber, 0.22);
+    ctx.save();
+    ctx.fillStyle = rgba(PALETTE.amber, 0.5);
+    ctx.strokeStyle = PALETTE.amber;
+    ctx.lineWidth = Math.max(3, size * 0.08);
+    ctx.beginPath();
+    ctx.arc(gx, gy, ring, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+    ctx.beginPath();
+    for (let i = 0; i < 8; i++) {
+      const a = (i / 8) * Math.PI * 2;
+      ctx.moveTo(gx + Math.cos(a) * ring, gy + Math.sin(a) * ring);
+      ctx.lineTo(gx + Math.cos(a) * ring * 1.42, gy + Math.sin(a) * ring * 1.42);
+    }
+    ctx.stroke();
+    ctx.font = "800 " + Math.round(Math.max(16, size * 0.5)) + "px sans-serif";
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.lineWidth = Math.max(3, size * 0.08);
+    ctx.strokeStyle = "#140c04";
+    ctx.fillStyle = "#fff6df";
+    ctx.strokeText(String(this.gems.length), gx, gy);
+    ctx.fillText(String(this.gems.length), gx, gy);
+    ctx.restore();
+  },
+  drawOpen: function (ctx, gx, gy, size) {
+    const pulse = this.reduced ? 0.65 : (0.55 + 0.45 * Math.sin(this.levelTime * 4));
+    halo(ctx, gx, gy, size * (1 + 0.28 * pulse), PALETTE.mint, 0.75);
+    if (!this.reduced) halo(ctx, gx + Math.cos(this.levelTime * 3) * size * 0.28, gy + Math.sin(this.levelTime * 3) * size * 0.28, size * 0.16, "#ffffff", 0.4);
+    if (this.unlockT > 0 && !this.reduced) {
+      const k = 1 - this.unlockT / 0.9;
+      halo(ctx, gx, gy, size * (0.35 + k * 1.5), PALETTE.mint, 0.5 * (1 - k));
+    }
+    ctx.save();
+    ctx.fillStyle = rgba(PALETTE.mint, 0.72);
+    ctx.strokeStyle = "#f4fffd";
+    ctx.lineWidth = Math.max(3, size * 0.08);
+    ctx.beginPath();
+    ctx.arc(gx, gy, size * 0.3, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+    ctx.fillStyle = "#ffffff";
+    ctx.beginPath();
+    ctx.arc(gx, gy, size * 0.1, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+  },
+  drawBeam: function (ctx, view) {
+    if (!this.beam || !this.goal) return;
+    const from = this.cellAt(view, this.beam.x, this.beam.y);
+    const to = this.cellAt(view, this.goal[0], this.goal[1]);
+    const style = beamDraw(this.reduced || prefersReducedMotion());
+    const u = 1 - Math.max(0, this.beam.life) / BEAM_SECONDS;
+    ctx.save();
+    ctx.strokeStyle = PALETTE.mint;
+    ctx.lineCap = "round";
+    ctx.lineWidth = style === "pulse" ? 5 : 3;
+    ctx.globalAlpha = style === "pulse" ? 0.9 : 0.55;
+    ctx.beginPath();
+    ctx.moveTo(from.x, from.y);
+    ctx.lineTo(to.x, to.y);
+    ctx.stroke();
+    if (style === "pulse") {
+      halo(ctx, from.x + (to.x - from.x) * u, from.y + (to.y - from.y) * u, 16, PALETTE.mint, 0.85);
+    }
+    ctx.restore();
+  },
+  floorKind: function (c, r) {
+    const floors = this.features && this.features.floors;
+    if (!floors) return "";
+    for (let i = 0; i < floors.length; i++) {
+      if (floors[i].c === c && floors[i].r === r) return floors[i].kind;
+    }
+    return "";
+  },
+  floorDir: function (c, r) {
+    const floors = this.features && this.features.floors;
+    if (!floors) return "e";
+    for (let i = 0; i < floors.length; i++) {
+      if (floors[i].c === c && floors[i].r === r) return floors[i].dir || "e";
+    }
+    return "e";
+  },
+  gateOpenAt: function (r, c) {
+    const gates = this.features && this.features.gates;
+    if (!gates) return false;
+    for (let i = 0; i < gates.length; i++) {
+      if (gates[i].c === c && gates[i].r === r && this.openGates[gates[i].id]) return true;
+    }
+    return false;
+  },
+  noteGates: function (view) {
+    const groups = [["slide", this.features && this.features.slides], ["blink", this.features && this.features.blinks]];
+    for (let g = 0; g < groups.length; g++) {
+      const list = groups[g][1] || [];
+      for (let i = 0; i < list.length; i++) {
+        const gate = list[i];
+        const state = gateState(this.levelTime, gate.offset, gate.period);
+        const id = groups[g][0] + gate.c + "," + gate.r;
+        if (state.warn && !this.warned[id]) {
+          this.warned[id] = true;
+          if (view.audio) view.audio.tick(740);
+        }
+        if (!state.warn) this.warned[id] = false;
+      }
+    }
+  },
+  drawToys: function (ctx, view, m) {
+    const features = this.features;
+    if (!features) return;
+    const size = m.size;
+    this.drawArrows(ctx, view, m);
+    this.drawBlinks(ctx, view, m);
+    this.drawSlides(ctx, view, m);
+    this.drawSwitch(ctx, view, m);
+    this.drawPortals(ctx, view, m);
+    this.drawBumpers(ctx, view, m, size);
+  },
+  drawArrows: function (ctx, view, m) {
+    const floors = this.features.floors || [];
+    const size = m.size;
+    const shift = this.reduced ? 0 : (this.levelTime * 0.55) % 1;
+    ctx.save();
+    ctx.strokeStyle = PALETTE.mint;
+    ctx.fillStyle = PALETTE.mint;
+    ctx.lineWidth = Math.max(2, size * 0.07);
+    ctx.lineCap = "round";
+    ctx.lineJoin = "round";
+    for (let i = 0; i < floors.length; i++) {
+      if (floors[i].kind !== "conveyor") continue;
+      const at = this.cellAt(view, floors[i].c + 0.5, floors[i].r + 0.5);
+      const dir = floors[i].dir || "e";
+      const ang = dir === "s" ? Math.PI / 2 : dir === "w" ? Math.PI : dir === "n" ? -Math.PI / 2 : 0;
+      ctx.save();
+      ctx.translate(at.x, at.y);
+      ctx.rotate(ang);
+      for (let a = 0; a < 2; a++) {
+        const x = (-0.28 + ((a + shift) % 2) * 0.32) * size;
+        ctx.beginPath();
+        ctx.moveTo(x - size * 0.08, -size * 0.1);
+        ctx.lineTo(x + size * 0.06, 0);
+        ctx.lineTo(x - size * 0.08, size * 0.1);
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
+    ctx.restore();
+  },
+  drawPit: function (ctx, cx, cy, size) {
+    const rad = size * 0.3;
+    const pit = ctx.createRadialGradient(cx - rad * 0.3, cy - rad * 0.35, rad * 0.1, cx, cy, rad);
+    pit.addColorStop(0, "#000000");
+    pit.addColorStop(0.7, "#06030a");
+    pit.addColorStop(1, "#2a1020");
+    ctx.fillStyle = pit;
+    ctx.beginPath();
+    ctx.arc(cx, cy, rad, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = rgba(PALETTE.red, 0.7);
+    ctx.lineWidth = Math.max(1.5, size * 0.05);
+    ctx.stroke();
+  },
+  drawBlinks: function (ctx, view, m) {
+    const list = this.features.blinks || [];
+    const size = m.size;
+    for (let i = 0; i < list.length; i++) {
+      const trap = list[i];
+      const state = gateState(this.levelTime, trap.offset, trap.period);
+      const at = this.cellAt(view, trap.c + 0.5, trap.r + 0.5);
+      this.drawPit(ctx, at.x, at.y, size);
+      if (!state.passable) continue;
+      const warn = state.warn;
+      const pulse = warn && !this.reduced ? (0.45 + 0.55 * Math.abs(Math.sin(this.levelTime * 22))) : 1;
+      ctx.save();
+      ctx.fillStyle = rgba(warn ? PALETTE.amber : PALETTE.mint, 0.82 * pulse);
+      ctx.strokeStyle = warn ? PALETTE.red : "#f4fffd";
+      ctx.lineWidth = Math.max(2, size * (warn ? 0.09 : 0.06));
+      const w = size * 0.62;
+      const h = size * 0.22;
+      ctx.fillRect(at.x - w / 2, at.y - h / 2, w, h);
+      ctx.strokeRect(at.x - w / 2, at.y - h / 2, w, h);
+      ctx.restore();
+      if (warn) halo(ctx, at.x, at.y, size * 0.7, PALETTE.amber, 0.45 * pulse);
+    }
+  },
+  drawSlides: function (ctx, view, m) {
+    const list = this.features.slides || [];
+    const size = m.size;
+    for (let i = 0; i < list.length; i++) {
+      const gate = list[i];
+      const state = gateState(this.levelTime, gate.offset, gate.period);
+      const aperture = gateAperture(state);
+      const span = (1 - aperture) * 0.9 + 0.1;
+      const warn = state.warn;
+      const pulse = warn && !this.reduced ? (0.4 + 0.6 * Math.abs(Math.sin(this.levelTime * 22))) : 1;
+      const at = this.cellAt(view, gate.c + 0.5, gate.r + 0.5);
+      const color = state.passable ? PALETTE.amber : PALETTE.red;
+      ctx.save();
+      ctx.fillStyle = rgba(color, (state.passable ? 0.88 : 0.95) * pulse);
+      ctx.strokeStyle = warn ? "#fff6df" : color;
+      ctx.lineWidth = Math.max(2, size * 0.06);
+      if (gate.bar === "h") {
+        const h = size * span;
+        ctx.fillRect(at.x - size * 0.46, at.y - size * 0.46, size * 0.92, h);
+        ctx.strokeRect(at.x - size * 0.46, at.y - size * 0.46, size * 0.92, h);
+      } else {
+        const w = size * span;
+        ctx.fillRect(at.x - size * 0.46, at.y - size * 0.46, w, size * 0.92);
+        ctx.strokeRect(at.x - size * 0.46, at.y - size * 0.46, w, size * 0.92);
+      }
+      ctx.restore();
+      if (warn) halo(ctx, at.x, at.y, size * 0.75, PALETTE.amber, 0.4 * pulse);
+    }
+  },
+  drawSwitch: function (ctx, view, m) {
+    const plates = this.features.switches || [];
+    const gates = this.features.gates || [];
+    const size = m.size;
+    const theme = this.theme || boardTheme(this.level);
+    for (let i = 0; i < gates.length; i++) {
+      const gate = gates[i];
+      const open = !!this.openGates[gate.id];
+      const at = this.cellAt(view, gate.c + 0.5, gate.r + 0.5);
+      if (open) {
+        ctx.fillStyle = theme.floorAlt;
+        ctx.fillRect(at.x - size * 0.5, at.y - size * 0.5, size, size);
+        ctx.strokeStyle = PALETTE.violet;
+        ctx.lineWidth = Math.max(3, size * 0.08);
+        ctx.strokeRect(at.x - size * 0.36, at.y - size * 0.36, size * 0.72, size * 0.72);
+      } else {
+        ctx.save();
+        ctx.strokeStyle = PALETTE.violet;
+        ctx.lineWidth = Math.max(3, size * 0.1);
+        ctx.beginPath();
+        ctx.moveTo(at.x - size * 0.28, at.y - size * 0.32);
+        ctx.lineTo(at.x - size * 0.28, at.y + size * 0.32);
+        ctx.moveTo(at.x, at.y - size * 0.32);
+        ctx.lineTo(at.x, at.y + size * 0.32);
+        ctx.moveTo(at.x + size * 0.28, at.y - size * 0.32);
+        ctx.lineTo(at.x + size * 0.28, at.y + size * 0.32);
+        ctx.stroke();
+        ctx.restore();
+      }
+    }
+    for (let i = 0; i < plates.length; i++) {
+      const plate = plates[i];
+      const on = !!this.openGates[plate.id];
+      const at = this.cellAt(view, plate.x, plate.y);
+      ctx.save();
+      ctx.fillStyle = rgba(on ? PALETTE.mint : PALETTE.violet, 0.9);
+      ctx.strokeStyle = on ? "#f4fffd" : "#fff6df";
+      ctx.lineWidth = Math.max(2, size * 0.06);
+      const w = size * 0.46;
+      const h = size * 0.46;
+      ctx.beginPath();
+      ctx.rect(at.x - w / 2, at.y - h / 2, w, h);
+      ctx.fill();
+      ctx.stroke();
+      ctx.restore();
+    }
+  },
+  drawPortals: function (ctx, view, m) {
+    const list = this.features.portals || [];
+    const size = m.size;
+    const spin = this.reduced ? 0 : this.levelTime * 2.2;
+    for (let i = 0; i < list.length; i++) {
+      const gate = list[i];
+      const at = this.cellAt(view, gate.x, gate.y);
+      halo(ctx, at.x, at.y, size * 0.55, PALETTE.cyan, 0.45);
+      ctx.save();
+      ctx.translate(at.x, at.y);
+      ctx.rotate(spin + i);
+      ctx.strokeStyle = PALETTE.cyan;
+      ctx.lineWidth = Math.max(3, size * 0.07);
+      ctx.beginPath();
+      ctx.arc(0, 0, size * 0.22, 0.2, Math.PI * 1.7);
+      ctx.stroke();
+      ctx.strokeStyle = "#f4fffd";
+      ctx.lineWidth = Math.max(2, size * 0.045);
+      ctx.beginPath();
+      ctx.arc(0, 0, size * 0.12, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.restore();
+    }
+  },
+  drawBumpers: function (ctx, view, m, size) {
+    const list = this.features.bumpers || [];
+    const flash = this.bumpT > 0 && !this.reduced ? this.bumpT / 0.16 : 0;
+    for (let i = 0; i < list.length; i++) {
+      const peg = list[i];
+      const at = this.cellAt(view, peg.x, peg.y);
+      const rad = size * peg.radius * (1 + flash * 0.35);
+      halo(ctx, at.x, at.y, rad * 2.6, PALETTE.red, 0.4 + flash * 0.35);
+      ctx.save();
+      ctx.fillStyle = PALETTE.red;
+      ctx.strokeStyle = "#fff6df";
+      ctx.lineWidth = Math.max(2, size * 0.06);
+      ctx.beginPath();
+      ctx.arc(at.x, at.y, rad, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = "rgba(255,255,255,0.85)";
+      ctx.beginPath();
+      ctx.arc(at.x - rad * 0.28, at.y - rad * 0.32, Math.max(1.5, rad * 0.28), 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
+  },
+  paintRoom: function (ctx, view) {
+    const room = ctx.createLinearGradient(0, 0, 0, view.h);
+    room.addColorStop(0, "#2a2118");
+    room.addColorStop(0.45, "#1a1612");
+    room.addColorStop(1, "#100e0c");
+    ctx.fillStyle = room;
+    ctx.fillRect(0, 0, view.w, view.h);
+    const lamp = ctx.createRadialGradient(view.w * 0.5, view.h * 0.38, 0, view.w * 0.5, view.h * 0.38, Math.max(view.w, view.h) * 0.62);
+    lamp.addColorStop(0, "rgba(255, 214, 160, 0.16)");
+    lamp.addColorStop(1, "rgba(255, 214, 160, 0)");
+    ctx.fillStyle = lamp;
+    ctx.fillRect(0, 0, view.w, view.h);
+    const vig = ctx.createRadialGradient(view.w * 0.5, view.h * 0.5, Math.min(view.w, view.h) * 0.28, view.w * 0.5, view.h * 0.5, Math.max(view.w, view.h) * 0.72);
+    vig.addColorStop(0, "rgba(0, 0, 0, 0)");
+    vig.addColorStop(1, "rgba(8, 6, 4, 0.55)");
+    ctx.fillStyle = vig;
+    ctx.fillRect(0, 0, view.w, view.h);
+  },
+  draw: function (view) {
+    const ctx = view.ctx;
+    const m = this.metrics(view);
+    const size = m.size;
+    this.paintRoom(ctx, view);
+    ctx.drawImage(this.board(view, m), 0, 0, view.w, view.h);
+    this.drawToys(ctx, view, m);
+    for (let t = 0; t < this.roll.length; t++) {
+      const bit = this.roll[t];
+      const at = this.cellAt(view, bit.x, bit.y);
+      const fade = Math.max(0, bit.life / 0.38);
+      ctx.globalAlpha = fade * 0.72;
+      halo(ctx, at.x, at.y, size * (0.22 + fade * 0.16), PALETTE.cyan, 0.7 * fade);
+      ctx.fillStyle = PALETTE.cyan;
+      ctx.beginPath();
+      ctx.arc(at.x, at.y, size * 0.14 * fade, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.globalAlpha = 1;
+    for (let i = 0; i < this.rings.length; i++) {
+      const ring = this.rings[i];
+      const u = 1 - ring.life / ring.max;
+      ctx.save();
+      ctx.strokeStyle = rgba(ring.color, (1 - u) * 0.9);
+      ctx.lineWidth = 3 * (1 - u) + 0.8;
+      ctx.beginPath();
+      ctx.arc(ring.x, ring.y, size * (0.18 + u * 0.55), 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.restore();
+    }
+    if (this.risk) {
+      const at = this.cellAt(view, this.risk.x, this.risk.y);
+      const pulse = this.reduced ? 0.7 : (0.55 + 0.45 * Math.sin(this.levelTime * 3));
+      halo(ctx, at.x, at.y, size * (0.55 + pulse * 0.15), PALETTE.amber, 0.62);
+      ctx.save();
+      ctx.translate(at.x, at.y);
+      ctx.rotate(this.levelTime * 1.4);
+      ctx.fillStyle = PALETTE.amber;
+      ctx.strokeStyle = "#fff6df";
+      ctx.lineWidth = Math.max(2, size * 0.05);
+      ctx.beginPath();
+      ctx.moveTo(0, -size * 0.22);
+      ctx.lineTo(size * 0.16, 0);
+      ctx.lineTo(0, size * 0.22);
+      ctx.lineTo(-size * 0.16, 0);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+      ctx.restore();
+    }
+    for (let g = 0; g < this.gems.length; g++) {
+      const gem = this.gems[g];
+      const at = this.cellAt(view, gem.x, gem.y);
+      const spin = this.levelTime * 2 + g;
+      const pulse = this.reduced ? 0.7 : (0.62 + 0.38 * Math.sin(this.levelTime * 3.4 + g));
+      halo(ctx, at.x, at.y, size * (0.48 + pulse * 0.16), PALETTE.violet, 0.38 + pulse * 0.22);
+      ctx.save();
+      ctx.translate(at.x, at.y);
+      ctx.rotate(spin);
+      ctx.fillStyle = PALETTE.violet;
+      ctx.beginPath();
+      ctx.moveTo(0, -size * 0.16);
+      ctx.lineTo(size * 0.12, 0);
+      ctx.lineTo(0, size * 0.16);
+      ctx.lineTo(-size * 0.12, 0);
+      ctx.closePath();
+      ctx.fill();
+      ctx.fillStyle = "rgba(255,255,255,0.85)";
+      ctx.beginPath();
+      ctx.arc(-size * 0.03, -size * 0.05, Math.max(1.4, size * 0.035), 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+      if (!this.reduced) {
+        const spark = (this.levelTime * 2.2 + g) % 1;
+        halo(ctx, at.x + Math.cos(spin) * size * 0.22, at.y + Math.sin(spin) * size * 0.22, size * 0.12, "#ffffff", 0.35 * (1 - spark));
+      }
+    }
+    this.drawExit(ctx, view, m);
+    this.drawBeam(ctx, view);
+    const bx = m.ox + this.ball.x * size;
+    const by = m.oy + this.ball.y * size;
+    const fallScale = this.fall ? Math.max(0.05, 1 - this.fall.t / 0.38) : 1;
+    const rad = size * BALL_RADIUS * fallScale;
+    const leanX = Math.max(-1, Math.min(1, this.ball.vx / 4));
+    const leanY = Math.max(-1, Math.min(1, this.ball.vy / 4));
+    ctx.save();
+    ctx.fillStyle = "rgba(0, 0, 0, 0.38)";
+    ctx.beginPath();
+    ctx.ellipse(bx + rad * 0.28, by + rad * 0.72, rad * 0.92, rad * 0.38, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+    halo(ctx, bx + rad * 0.45, by + rad * 0.7, rad * 1.6, "#000000", 0.55);
+    halo(ctx, bx, by, rad * 3.2, PALETTE.cyan, 0.38);
+    const hx = bx - rad * 0.38 + leanX * rad * 0.16;
+    const hy = by - rad * 0.42 + leanY * rad * 0.16;
+    const sphere = ctx.createRadialGradient(hx, hy, rad * 0.08, bx, by, rad);
+    sphere.addColorStop(0, "#f4ffff");
+    sphere.addColorStop(0.22, "#9af7ff");
+    sphere.addColorStop(0.55, PALETTE.cyan);
+    sphere.addColorStop(1, "#0a5f8c");
+    ctx.fillStyle = sphere;
+    ctx.beginPath();
+    ctx.arc(bx, by, rad, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = "rgba(255,255,255,0.88)";
+    ctx.beginPath();
+    ctx.ellipse(hx, hy, rad * 0.22, rad * 0.14, -0.5, 0, Math.PI * 2);
+    ctx.fill();
+    const row = Math.floor(this.ball.y) + 1;
+    const col = Math.floor(this.ball.x);
+    if (row < m.rows) {
+      for (let k = Math.max(0, col - 1); k <= Math.min(m.cols - 1, col + 1); k++) {
+        if (this.gateOpenAt(row, k)) continue;
+        this.wallBlock(ctx, m, row, k);
+      }
+    }
+    const par = parFor(this.level);
+    const bonus = speedBonus(this.levelTime, par);
+    ctx.fillStyle = "#fff";
+    ctx.font = "700 20px sans-serif";
+    ctx.textBaseline = "bottom";
+    const gapTop = m.oy - view.safe;
+    const statusY = gapTop > 48 ? m.oy - 10 : view.safe - 8;
+    ctx.textAlign = "left";
+    const dailyBest = this.boardMode === "daily" && this.dailyBest && this.dailyBest.time != null;
+    const title = this.boardMode === "daily" ? (dailyBest ? "Daily " + clockShort(this.dailyBest.time) : "Daily") : "Level " + (this.level + 1);
+    ctx.fillText(title, 16, statusY);
+    ctx.textAlign = "right";
+    ctx.fillStyle = this.levelTime <= par ? PALETTE.mint : PALETTE.amber;
+    ctx.fillText("+" + bonus + "  " + clockShort(this.levelTime) + " / Par " + clockShort(par), view.w - 16, statusY);
+    ctx.textAlign = "left";
+    ctx.textBaseline = "alphabetic";
+  }
+};
+
+mountGame({
+  slug: "marble-maze",
+  title: "Marble Maze",
+  blurb: "Tilt the ball through the maze. Grab every gem to unlock the exit. Brake for gates, and try Daily for today's board.",
+  summary: function () {
+    return [
+      { label: "Levels", value: game.level },
+      { label: "Gems", value: game.gemsGot },
+      { label: "Holes", value: game.holes }
+    ];
+  },
+  game: game
+});
+try {
+  const params = new URLSearchParams(location.search);
+  if (params.has("seed") && params.get("seed") !== "") game.fixedSeed = Number(params.get("seed"));
+  if (params.has("debug")) window.marbleMaze = game;
+} catch (err) { /* not a browser document */ }
+</script>
+<script src="/games/shared/pwa.js"></script>
+</body>
+</html>
