@@ -1,0 +1,157 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; base-uri 'self'; object-src 'none'; form-action 'self'; frame-src 'none'; img-src 'self' data: blob:; font-src 'self'; style-src 'self'; script-src 'self'; worker-src 'self' blob:; connect-src 'self' blob:">
+<title>Reader</title>
+<meta name="description" content="A local book reader for pasted text, PDF, TXT, and EPUB files. Documents stay in this browser.">
+<link rel="canonical" href="/reader/">
+<meta name="theme-color" content="#ffffff">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="apple-mobile-web-app-title" content="Reader">
+<link rel="apple-touch-icon" href="/reader/icons/apple-touch-icon.png">
+<link rel="manifest" href="/reader/manifest.webmanifest">
+<link rel="stylesheet" href="/reader/app.css">
+</head>
+<body>
+<div id="app">
+  <section id="libraryScreen">
+    <header class="topbar" id="libraryBar">
+      <p class="brand">Nick <span>Reader</span></p>
+      <a href="/projects/">Projects</a>
+      <button type="button" class="more-btn" id="libraryMoreBtn" aria-expanded="false" aria-controls="libraryMenu" aria-label="Display and tools">…</button>
+    </header>
+    <div class="menu" id="libraryMenu" hidden>
+      <p class="menu-label">Theme</p>
+      <button type="button" data-theme-choice="dark">Dark</button>
+      <button type="button" data-theme-choice="sepia">Sepia</button>
+      <button type="button" data-theme-choice="light">Light</button>
+      <button type="button" class="install-btn" data-install-btn>Add to Home Screen</button>
+      <button type="button" data-wake-btn>Keep screen awake</button>
+    </div>
+    <div class="menu-chrome" id="libraryMenuChrome" hidden>
+      <div class="menu-track" id="libraryMenuTrack"><div class="menu-thumb" id="libraryMenuThumb"></div></div>
+      <button type="button" class="menu-more" id="libraryMenuMore">More below ↓</button>
+    </div>
+    <div class="panel">
+      <h1>Read on this phone</h1>
+      <p class="lede">Paste text or open a PDF, TXT, or EPUB. Everything stays in this browser. Nothing is uploaded.</p>
+      <label class="field" for="pasteBox">Paste text</label>
+      <textarea id="pasteBox" rows="7" placeholder="Paste a chapter, article, or notes"></textarea>
+      <div class="row">
+        <button type="button" class="primary" id="readPasteBtn">Read pasted text</button>
+        <label class="file-btn">Open file
+          <input id="fileInput" type="file" accept="application/pdf,.pdf,text/plain,.txt,application/epub+zip,.epub">
+        </label>
+      </div>
+      <p class="status" id="libraryStatus" role="status" aria-live="polite"></p>
+    </div>
+    <div class="panel">
+      <h2>Library</h2>
+      <p class="empty" id="libraryEmpty">No saved documents yet.</p>
+      <ul class="library" id="libraryList"></ul>
+    </div>
+  </section>
+
+  <section id="readerScreen" hidden data-theme="light" data-mode="scroll">
+    <div class="reader-bar" id="readerBar">
+      <button type="button" id="backBtn">Library</button>
+      <p class="reader-title" id="readerTitle">Document</p>
+      <button type="button" class="more-btn" id="readerMoreBtn" aria-expanded="false" aria-controls="readerMenu" aria-label="Display and tools">…</button>
+    </div>
+    <div class="progress-wrap" aria-hidden="true"><div class="progress-bar" id="progressBar"></div></div>
+    <div class="menu" id="readerMenu" hidden>
+      <p class="page-readout" id="pageLabel">Page 1 of 1</p>
+      <p class="menu-label">Theme</p>
+      <button type="button" id="themeDarkBtn" data-theme-choice="dark">Dark</button>
+      <button type="button" id="themeSepiaBtn" data-theme-choice="sepia">Sepia</button>
+      <button type="button" id="themeLightBtn" data-theme-choice="light">Light</button>
+      <p class="menu-label">Font size</p>
+      <div class="menu-row">
+        <button type="button" id="smallerBtn" aria-label="Smaller text">A−</button>
+        <span id="fontSizeLabel">20</span>
+        <button type="button" id="largerBtn" aria-label="Larger text">A+</button>
+      </div>
+      <p class="menu-label">View</p>
+      <button type="button" id="modeBtn">Scroll</button>
+      <button type="button" id="cleanBtn">Clean</button>
+      <button type="button" id="bookmarksBtn">Bookmarks</button>
+      <button type="button" id="copyLinkBtn">Copy link</button>
+      <div class="menu-row">
+        <button type="button" id="prevBtn">Prev</button>
+        <button type="button" id="nextBtn">Next</button>
+      </div>
+      <p class="muted" id="progressLabel">0%</p>
+      <button type="button" class="install-btn" data-install-btn>Add to Home Screen</button>
+      <button type="button" data-wake-btn>Keep screen awake</button>
+    </div>
+    <div class="menu-chrome" id="readerMenuChrome" hidden>
+      <div class="menu-track" id="readerMenuTrack"><div class="menu-thumb" id="readerMenuThumb"></div></div>
+      <button type="button" class="menu-more" id="readerMenuMore">More below ↓</button>
+    </div>
+    <div id="selectionBar" hidden>
+      <p id="selectionPreview"></p>
+      <div class="selection-actions">
+        <button type="button" class="primary" id="bookmarkSelectionBtn">Bookmark</button>
+        <button type="button" class="primary" id="removeSelectionBtn">Remove from this book</button>
+        <button type="button" id="dismissSelectionBtn" aria-label="Clear selection">×</button>
+        <button type="button" id="selectAcrossBtn">Select across pages</button>
+      </div>
+    </div>
+    <div id="bookShell">
+      <div id="book" tabindex="0">
+        <pre id="bookText"></pre>
+      </div>
+      <div id="bookmarkFlash" hidden aria-hidden="true"></div>
+    </div>
+    <div id="cleanSheet" hidden>
+      <div class="clean-card">
+        <h2>Rules for this book</h2>
+        <p class="clean-help">These phrases are removed from this book only. Matching ignores case and line breaks. The original book stays saved.</p>
+        <ul class="strip-rules" id="stripRuleList"></ul>
+        <label class="field" for="stripInput">Text to strip</label>
+        <textarea id="stripInput" rows="3" placeholder="Watermark or repeated header"></textarea>
+        <label class="strip-toggle"><input id="stripBeforeNew" type="checkbox"> Also delete blank line above match</label>
+        <label class="strip-toggle"><input id="stripAfterNew" type="checkbox"> Also delete blank line below match</label>
+        <p class="clean-help" id="stripNewlineHelp">Useful when removing a repeated header or page number leaves an empty gap or splits a sentence.</p>
+        <div class="row">
+          <button type="button" class="primary" id="addStripBtn">Add</button>
+          <button type="button" id="clearStripBtn" hidden>Clear all</button>
+          <button type="button" id="closeCleanBtn">Close</button>
+        </div>
+      </div>
+    </div>
+    <div id="bookmarksSheet" hidden>
+      <div class="clean-card">
+        <h2>Bookmarks</h2>
+        <p class="clean-help">Saved passages for this book stay on this phone. Tap one to jump back to that spot.</p>
+        <p class="empty" id="bookmarksEmpty">No bookmarks yet. Highlight a passage and tap Bookmark.</p>
+        <ul class="bookmark-list" id="bookmarkList"></ul>
+        <p class="status" id="bookmarkStatus" role="status" aria-live="polite"></p>
+        <div class="row">
+          <button type="button" id="copyAllBookmarksBtn">Copy all</button>
+          <button type="button" id="clearBookmarksBtn" hidden>Clear all</button>
+          <button type="button" id="closeBookmarksBtn">Close</button>
+        </div>
+      </div>
+    </div>
+  </section>
+</div>
+<div id="installSheet" hidden>
+  <div class="clean-card">
+    <h2 id="installTitle">Add to Home Screen</h2>
+    <p class="clean-help" id="installHelp">On iPhone, tap Share, then Add to Home Screen. The reader then opens full screen, works offline, keeps your local library, and can hold the screen awake.</p>
+    <p class="clean-help" id="installStatus"></p>
+    <button type="button" id="closeInstallBtn">Close</button>
+  </div>
+</div>
+<div id="updateBanner" hidden>
+  <span>Update ready</span>
+  <button type="button" id="reloadUpdateBtn">Reload</button>
+</div>
+<script type="module" src="/reader/app.js"></script>
+<script src="/reader/pwa.js"></script>
+</body>
+</html>
